@@ -1,0 +1,95 @@
+services:
+  db:
+    image: postgres:15-alpine
+    container_name: cloudcost-db
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: cloudcost_guardian
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d cloudcost_guardian"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Flagsmith uses its own database to avoid coupling its schema to ours.
+  flagsmith-db:
+    image: postgres:15-alpine
+    container_name: cloudcost-flagsmith-db
+    environment:
+      POSTGRES_USER: flagsmith
+      POSTGRES_PASSWORD: flagsmith
+      POSTGRES_DB: flagsmith
+    volumes:
+      - flagsmith_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U flagsmith -d flagsmith"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  flagsmith-migrate:
+    image: docker.flagsmith.com/flagsmith/flagsmith:latest
+    command: migrate
+    environment: &flagsmith-env
+      DATABASE_URL: postgresql://flagsmith:flagsmith@flagsmith-db:5432/flagsmith
+      USE_POSTGRES_FOR_ANALYTICS: "true"
+      ENVIRONMENT: production
+      DJANGO_ALLOWED_HOSTS: "*"
+      FLAGSMITH_DOMAIN: localhost:8080
+      DJANGO_SECRET_KEY: local-dev-secret-key-change-in-production
+      WAREHOUSE_CREDENTIALS_SECRET: local-dev-warehouse-secret
+      TASK_RUN_METHOD: SYNCHRONOUSLY
+    depends_on:
+      flagsmith-db:
+        condition: service_healthy
+
+  flagsmith:
+    image: docker.flagsmith.com/flagsmith/flagsmith:latest
+    container_name: cloudcost-flagsmith
+    command: serve
+    environment: *flagsmith-env
+    ports:
+      - "8080:8000"
+    depends_on:
+      flagsmith-migrate:
+        condition: service_completed_successfully
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: cloudcost-backend
+    # Phase 1 only requires PostgreSQL. Flagsmith is optional at startup and the
+    # backend degrades gracefully when it is unavailable.
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PYTHONPATH: /app/backend
+      DATABASE_URL: postgresql+psycopg2://postgres:postgres@db:5432/cloudcost_guardian
+      APP_ENV: development
+      LOG_LEVEL: INFO
+      API_V1_STR: /api/v1
+      BACKEND_CORS_ORIGINS: "*"
+      MONITORING_ENABLED: "true"
+      MONITORING_INTERVAL_SECONDS: "15"
+      FLAGSMITH_API_URL: http://flagsmith:8000/api/v1
+      FLAGSMITH_ENVIRONMENT_KEY: ${FLAGSMITH_ENVIRONMENT_KEY:-}
+      FLAGSMITH_ENABLED: ${FLAGSMITH_ENABLED:-true}
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend:/app/backend
+      - ./alembic.ini:/app/alembic.ini:ro
+    working_dir: /app
+    command: >
+      sh -c "alembic -c alembic.ini upgrade head && python -m app.seed && uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
+
+volumes:
+  pgdata:
+  flagsmith_pgdata:

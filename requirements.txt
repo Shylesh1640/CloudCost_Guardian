@@ -1,0 +1,10 @@
+fastapi==0.115.0
+uvicorn[standard]==0.32.1
+pydantic-settings==2.4.0
+sqlalchemy==2.0.32
+psycopg2-binary==2.9.10
+alembic==1.14.0
+python-dotenv==1.0.1
+prometheus-client==0.21.1
+flagsmith==5.4.0
+psutil==7.2.2
